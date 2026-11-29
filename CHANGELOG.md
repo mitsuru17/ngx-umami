@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-11-29
+
+### Added
+
+- **Async config factories** ([#1](https://github.com/mitsuru17/ngx-umami/issues/1)):
+  `provideUmamiWithFactory()` accepts a factory that returns a `Promise` of
+  the config, e.g. when it is loaded from a backend. App bootstrap is not
+  blocked: tracking calls made before the Promise resolves are queued and sent
+  once the script loads, or dropped if tracking ends up disabled or the Promise
+  rejects. Router page views also wait for the config so `excludeSearch` /
+  `excludeHash` apply to early navigations. With an async factory, injecting
+  `UMAMI_CONFIG` throws a descriptive error; inject `UmamiService` instead.
+- **Typed factory parameters:** `provideUmamiWithFactory()` infers the factory
+  parameter types from `deps`, so `(config) => ...` needs no annotation. An
+  untyped overload remains for `deps` that use DI flags.
+- **`UmamiService.loaded`**: a `Signal<boolean>` that turns `true` once the
+  tracker script has loaded.
+- **Development warnings** (`isDevMode()` only, data is sent unchanged):
+  - `trackEvent()` warns when the event breaks Umami limits: names over 50
+    characters, strings or stringified arrays over 500, more than 50
+    properties, nesting deeper than 32 levels, numbers of 1e15 or more, and
+    names starting with `=`, `+`, `-`, `@`, tab or CR (rejected by Umami v3.5+).
+    The same prefix check applies to the `tag` option.
+  - `withRouterTracking()` warns when automatic page views are still on, which
+    counts each navigation twice.
+
+### Fixed
+
+- A `websiteId` containing quotes or other CSS special characters no longer
+  throws a `SyntaxError` when looking for an already injected script.
+- `injectUmami()` called outside an injection context now throws Angular's
+  descriptive `NG0203` error naming `injectUmami()`.
+
 ## [1.4.1] - 2026-11-17
 
 ### Fixed
@@ -125,6 +158,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UmamiTrackDirective`, `withRouterTracking()`, `injectUmami()`, SSR-safe
   browser checks, script URL validation, Do Not Track and domain restrictions.
 
+[1.5.0]: https://github.com/mitsuru17/ngx-umami/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/mitsuru17/ngx-umami/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/mitsuru17/ngx-umami/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/mitsuru17/ngx-umami/compare/v1.2.0...v1.3.0

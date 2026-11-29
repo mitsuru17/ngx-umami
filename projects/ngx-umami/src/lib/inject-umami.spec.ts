@@ -64,4 +64,10 @@ describe('injectUmami', () => {
 
     expect(component.umami).toBe(directService);
   });
+
+  it('should throw a clear error outside an injection context', () => {
+    expect(() => injectUmami()).toThrowError(
+      /injectUmami\(\) can only be used within an injection context/
+    );
+  });
 });

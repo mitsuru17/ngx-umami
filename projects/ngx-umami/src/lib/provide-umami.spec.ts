@@ -150,4 +150,141 @@ describe('provideUmamiWithFactory', () => {
     const service = TestBed.inject(UmamiService);
     expect(service).toBeTruthy();
   });
+
+  describe('async factory', () => {
+    const asyncConfig: UmamiConfig = {
+      websiteId: 'async-id',
+      src: 'https://async.example.com/script.js',
+    };
+
+    afterEach(() => {
+      delete (window as { umami?: unknown }).umami;
+    });
+
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    const flush = () => new Promise((resolve) => setTimeout(resolve));
+
+    it('should load the script once the factory Promise resolves', async () => {
+      const config = deferred<UmamiConfig>();
+      TestBed.configureTestingModule({
+        providers: [provideUmamiWithFactory(() => config.promise)],
+      });
+      TestBed.inject(UmamiService);
+
+      expect(document.querySelector('script[data-website-id="async-id"]')).toBeNull();
+
+      config.resolve(asyncConfig);
+      await flush();
+
+      const script = document.querySelector<HTMLScriptElement>(
+        'script[data-website-id="async-id"]'
+      );
+      expect(script?.src).toBe('https://async.example.com/script.js');
+    });
+
+    it('should pass deps to an async factory', async () => {
+      TestBed.configureTestingModule({
+        providers: [
+          MockConfigService,
+          provideUmamiWithFactory(
+            async (configService) => {
+              const cfg = configService as MockConfigService;
+              return { websiteId: cfg.websiteId, src: cfg.src };
+            },
+            [MockConfigService]
+          ),
+        ],
+      });
+      TestBed.inject(UmamiService);
+      await flush();
+
+      expect(document.querySelector('script[data-website-id="factory-website-id"]')).toBeTruthy();
+    });
+
+    it('should queue calls made before the config resolves and flush them on load', async () => {
+      const config = deferred<UmamiConfig>();
+      const mockTracker = {
+        track: jasmine.createSpy('track'),
+        identify: jasmine.createSpy('identify'),
+      };
+      TestBed.configureTestingModule({
+        providers: [provideUmamiWithFactory(() => config.promise)],
+      });
+      const service = TestBed.inject(UmamiService);
+
+      service.trackEvent('early_event', { a: 1 });
+      service.identify('user-1');
+
+      config.resolve(asyncConfig);
+      await flush();
+
+      const script = document.querySelector<HTMLScriptElement>(
+        'script[data-website-id="async-id"]'
+      )!;
+      (window as { umami?: unknown }).umami = mockTracker;
+      script.onload!(new Event('load'));
+
+      expect(mockTracker.track).toHaveBeenCalledWith('early_event', { a: 1 });
+      expect(mockTracker.identify).toHaveBeenCalledWith('user-1');
+    });
+
+    it('should not load the script when the resolved config is disabled', async () => {
+      TestBed.configureTestingModule({
+        providers: [provideUmamiWithFactory(async () => ({ ...asyncConfig, enabled: false }))],
+      });
+      const service = TestBed.inject(UmamiService);
+      service.trackEvent('dropped');
+      await flush();
+
+      expect(document.querySelector('script[data-website-id="async-id"]')).toBeNull();
+      expect(service.isAvailable()).toBeFalse();
+    });
+
+    it('should log and disable tracking when the factory Promise rejects', async () => {
+      spyOn(console, 'error');
+      TestBed.configureTestingModule({
+        providers: [provideUmamiWithFactory(() => Promise.reject(new Error('backend down')))],
+      });
+      const service = TestBed.inject(UmamiService);
+      await flush();
+
+      expect(console.error).toHaveBeenCalledWith(
+        '[ngx-umami] Failed to resolve config, tracking disabled:',
+        jasmine.any(Error)
+      );
+      expect(service.isAvailable()).toBeFalse();
+    });
+
+    it('should not load the script if disabled before the config resolves', async () => {
+      const config = deferred<UmamiConfig>();
+      TestBed.configureTestingModule({
+        providers: [provideUmamiWithFactory(() => config.promise)],
+      });
+      const service = TestBed.inject(UmamiService);
+      service.disable();
+      localStorage.removeItem('umami.disabled');
+
+      config.resolve(asyncConfig);
+      await flush();
+
+      expect(document.querySelector('script[data-website-id="async-id"]')).toBeNull();
+    });
+
+    it('should throw a clear error when injecting UMAMI_CONFIG with an async factory', () => {
+      TestBed.configureTestingModule({
+        providers: [provideUmamiWithFactory(async () => asyncConfig)],
+      });
+
+      expect(() => TestBed.inject(UMAMI_CONFIG)).toThrowError(/Inject UmamiService instead/);
+    });
+  });
 });

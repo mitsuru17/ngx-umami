@@ -1,8 +1,11 @@
-import { inject } from '@angular/core';
+import { assertInInjectionContext, inject } from '@angular/core';
 import { UmamiService } from './umami.service';
 
 /**
  * Convenience function to inject UmamiService
+ *
+ * Must be called in an injection context: a constructor, a field
+ * initializer, or inside `runInInjectionContext()`.
  *
  * @returns UmamiService instance
  *
@@ -21,5 +24,6 @@ import { UmamiService } from './umami.service';
  * ```
  */
 export function injectUmami(): UmamiService {
+  assertInInjectionContext(injectUmami);
   return inject(UmamiService);
 }

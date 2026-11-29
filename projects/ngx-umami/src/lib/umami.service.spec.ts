@@ -849,4 +849,103 @@ describe('UmamiService', () => {
       expect(sent).toEqual([{ ...defaults, url: '/from-callback' }]);
     });
   });
+
+  describe('loaded signal', () => {
+    afterEach(() => {
+      delete (window as { umami?: unknown }).umami;
+      localStorage.removeItem('umami.disabled');
+    });
+
+    it('should be false until the script loads, then true', () => {
+      service = createService({});
+      expect(service.loaded()).toBeFalse();
+
+      const script = document.querySelector<HTMLScriptElement>('script[data-website-id]')!;
+      script.onload?.(new Event('load'));
+
+      expect(service.loaded()).toBeTrue();
+    });
+
+    it('should stay false when the script fails to load', () => {
+      spyOn(console, 'error');
+      service = createService({});
+      const script = document.querySelector<HTMLScriptElement>('script[data-website-id]')!;
+      script.onerror?.(new Event('error'));
+
+      expect(service.loaded()).toBeFalse();
+    });
+
+    it('should go back to false after disable()', () => {
+      service = createService({});
+      const script = document.querySelector<HTMLScriptElement>('script[data-website-id]')!;
+      script.onload?.(new Event('load'));
+      service.disable();
+
+      expect(service.loaded()).toBeFalse();
+    });
+
+    it('should be true right away when an existing script already loaded the tracker', () => {
+      const existing = document.createElement('script');
+      existing.dataset['websiteId'] = 'test-website-id';
+      document.head.appendChild(existing);
+      (window as { umami?: unknown }).umami = { track: () => undefined, identify: () => undefined };
+
+      service = createService({});
+
+      expect(service.loaded()).toBeTrue();
+    });
+  });
+
+  describe('development warnings', () => {
+    it('should warn about event data beyond the Umami limits', () => {
+      const warn = spyOn(console, 'warn');
+      service = createService({});
+      service.trackEvent('x'.repeat(51), { note: 'y'.repeat(501) });
+
+      expect(warn).toHaveBeenCalledWith(jasmine.stringContaining('longer than 50 characters'));
+      expect(warn).toHaveBeenCalledWith(jasmine.stringContaining('"note" is longer than 500'));
+    });
+
+    it('should warn even when tracking is disabled', () => {
+      const warn = spyOn(console, 'warn');
+      service = createService({ enabled: false });
+      service.trackEvent('=formula');
+
+      expect(warn).toHaveBeenCalledWith(jasmine.stringContaining('will be rejected by Umami'));
+    });
+
+    it('should not warn about valid events', () => {
+      const warn = spyOn(console, 'warn');
+      service = createService({});
+      service.trackEvent('signup', { plan: 'pro' });
+
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('should warn about a tag that Umami rejects', () => {
+      const warn = spyOn(console, 'warn');
+      service = createService({ tag: '+prod' });
+
+      expect(warn).toHaveBeenCalledWith(jasmine.stringContaining('Tag "+prod"'));
+    });
+  });
+
+  describe('website id with special characters', () => {
+    it('should not throw when the website id contains quotes', () => {
+      expect(() => createService({ websiteId: 'id"with]quotes' })).not.toThrow();
+
+      const script = document.querySelector<HTMLScriptElement>('script[data-website-id]');
+      expect(script?.dataset['websiteId']).toBe('id"with]quotes');
+    });
+
+    it('should still detect an existing script for that website id', () => {
+      const existing = document.createElement('script');
+      existing.dataset['websiteId'] = 'id"with]quotes';
+      document.head.appendChild(existing);
+
+      createService({ websiteId: 'id"with]quotes' });
+
+      expect(document.querySelectorAll('script[data-website-id]').length).toBe(1);
+    });
+  });
 });

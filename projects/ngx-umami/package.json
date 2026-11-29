@@ -1,6 +1,6 @@
 {
   "name": "ngx-umami",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Angular library for Umami Analytics - privacy-focused, lightweight analytics tracking",
   "license": "MIT",
   "author": "Eddye Rios",

@@ -184,7 +184,9 @@ umami.trackEvent('form_submit', {
 
 Umami limits: event names are truncated past 50 characters, strings (and
 stringified arrays) to 500, numbers keep 4 decimals, and objects hold up to 50
-properties.
+properties. Umami v3.5+ also rejects event names and tags starting with `=`,
+`+`, `-` or `@`. In development mode (`isDevMode()`), the library logs a
+`console.warn` for events that break these rules; the data is sent unchanged.
 
 #### `identify(sessionIdOrData, sessionData?)`
 
@@ -205,6 +207,18 @@ umami.identify({
   plan: 'premium',
   signupDate: '2024-01-15'
 });
+```
+
+#### `loaded`
+
+A `Signal<boolean>` that turns `true` once the tracker script has loaded. It
+stays `false` while an async config is pending, when tracking is disabled or
+when the script fails to load.
+
+```html
+@if (umami.loaded()) {
+  <p>Analytics active</p>
+}
 ```
 
 #### `isAvailable()`
@@ -295,10 +309,14 @@ providers: [
 > page views. Use `autoTrack: false` only on Umami versions older than v3.2.
 >
 > `excludeSearch` and `excludeHash` are applied to the tracked route URL.
+>
+> In development mode, a `console.warn` reminds you when `withRouterTracking()`
+> runs with automatic page views still on.
 
 ### provideUmamiWithFactory()
 
-Configure Umami using a factory function with dependency injection.
+Configure Umami using a factory function with dependency injection. The factory
+parameters are typed from `deps`, so they need no annotations.
 
 ```typescript
 import { provideUmamiWithFactory } from 'ngx-umami';
@@ -306,7 +324,7 @@ import { ConfigService } from './config.service';
 
 providers: [
   provideUmamiWithFactory(
-    (config: ConfigService) => ({
+    (config) => ({
       websiteId: config.umamiWebsiteId,
       src: config.umamiSrc,
       enabled: config.isProduction
@@ -315,6 +333,29 @@ providers: [
   )
 ]
 ```
+
+The factory can also return a `Promise`, e.g. when the config comes from your backend.
+App bootstrap is not blocked: tracking calls made before the Promise resolves are queued
+and sent once the script loads (or dropped if tracking ends up disabled or the Promise rejects).
+
+```typescript
+providers: [
+  provideUmamiWithFactory(
+    async (env) => {
+      const current = await env.whenFullEnv();
+      return {
+        websiteId: current.umami.id,
+        src: current.umami.src,
+        // navigator is not available during SSR
+        enabled: typeof navigator !== 'undefined' && !navigator.webdriver
+      };
+    },
+    [EnvironmentService]
+  )
+]
+```
+
+> With an async factory, `UMAMI_CONFIG` cannot be injected synchronously; use `UmamiService` instead.
 
 ## Environment-based Configuration
 

@@ -1,7 +1,17 @@
-import { Injectable, inject, PLATFORM_ID, OnDestroy } from '@angular/core';
-import { isPlatformBrowser } from '@angular/common';
-import { UMAMI_CONFIG } from './umami.token';
 import {
+  Injectable,
+  inject,
+  isDevMode,
+  PLATFORM_ID,
+  OnDestroy,
+  Signal,
+  signal,
+} from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import { UMAMI_CONFIG, UMAMI_CONFIG_SOURCE, isPromiseLike } from './umami.token';
+import { validateEvent, validateTag } from './umami-validation';
+import {
+  UmamiConfig,
   UmamiEventData,
   UmamiPageViewPayload,
   UmamiIdentifyData,
@@ -28,16 +38,62 @@ import {
   providedIn: 'root',
 })
 export class UmamiService implements OnDestroy {
-  private readonly config = inject(UMAMI_CONFIG);
+  private config!: UmamiConfig;
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
   private scriptElement: HTMLScriptElement | null = null;
   private initialized = false;
   private scriptLoaded = false;
+  private readonly loadedState = signal(false);
+
+  /**
+   * Whether the Umami tracker script has loaded and is ready to send data.
+   * Stays `false` while an async config is pending, when tracking is disabled
+   * or when the script fails to load.
+   *
+   * @example
+   * ```html
+   * @if (umami.loaded()) {
+   *   <p>Analytics active</p>
+   * }
+   * ```
+   */
+  readonly loaded: Signal<boolean> = this.loadedState.asReadonly();
   private scriptFailed = false;
   private eventQueue: (() => void)[] = [];
+  /** True while an async config factory has not resolved yet; calls are queued meanwhile */
+  private configPending = false;
+  /** Set by disable() / ngOnDestroy() so a late-resolving config does not load the script */
+  private stopped = false;
 
   constructor() {
-    this.init();
+    const source = inject(UMAMI_CONFIG_SOURCE, { optional: true }) ?? inject(UMAMI_CONFIG);
+
+    if (isPromiseLike<UmamiConfig>(source)) {
+      this.configPending = true;
+      Promise.resolve(source).then(
+        (config) => {
+          this.configPending = false;
+          if (this.stopped) {
+            this.eventQueue = [];
+            return;
+          }
+          this.config = config;
+          this.init();
+          if (!this.initialized) {
+            // Tracking ended up disabled (enabled: false, DNT, domains, SSR)
+            this.eventQueue = [];
+          }
+        },
+        (error: unknown) => {
+          this.configPending = false;
+          this.eventQueue = [];
+          console.error('[ngx-umami] Failed to resolve config, tracking disabled:', error);
+        }
+      );
+    } else {
+      this.config = source;
+      this.init();
+    }
   }
 
   /**
@@ -51,6 +107,11 @@ export class UmamiService implements OnDestroy {
     if (this.config.enabled === false) {
       console.debug('[ngx-umami] Tracking is disabled');
       return;
+    }
+
+    const tagWarning = isDevMode() ? validateTag(this.config.tag) : null;
+    if (tagWarning) {
+      console.warn(tagWarning);
     }
 
     // Check Do Not Track setting
@@ -130,18 +191,14 @@ export class UmamiService implements OnDestroy {
 
     // Reuse an already injected script (double bootstrap, HMR) instead of adding a duplicate
     const existing = document.querySelector<HTMLScriptElement>(
-      `script[data-website-id="${this.config.websiteId}"]`
+      `script[data-website-id="${CSS.escape(this.config.websiteId)}"]`
     );
     if (existing) {
       this.scriptElement = existing;
       if (window.umami) {
-        this.scriptLoaded = true;
-        this.flushQueue();
+        this.handleScriptLoad();
       } else {
-        existing.addEventListener('load', () => {
-          this.scriptLoaded = true;
-          this.flushQueue();
-        });
+        existing.addEventListener('load', () => this.handleScriptLoad());
         existing.addEventListener('error', () => this.handleScriptError());
       }
       return;
@@ -202,14 +259,17 @@ export class UmamiService implements OnDestroy {
       this.scriptElement.dataset['fetchCredentials'] = this.config.fetchCredentials;
     }
 
-    this.scriptElement.onload = () => {
-      this.scriptLoaded = true;
-      this.flushQueue();
-    };
+    this.scriptElement.onload = () => this.handleScriptLoad();
 
     this.scriptElement.onerror = () => this.handleScriptError();
 
     document.head.appendChild(this.scriptElement);
+  }
+
+  private handleScriptLoad(): void {
+    this.scriptLoaded = true;
+    this.loadedState.set(true);
+    this.flushQueue();
   }
 
   private handleScriptError(): void {
@@ -227,7 +287,7 @@ export class UmamiService implements OnDestroy {
   }
 
   private enqueueOrRun(fn: () => void): void {
-    if (this.scriptFailed) {
+    if (this.scriptFailed || this.stopped) {
       return;
     }
     if (this.scriptLoaded) {
@@ -277,7 +337,7 @@ export class UmamiService implements OnDestroy {
   trackPageView(payload?: UmamiPageViewPayload): void;
   trackPageView(modifier: UmamiTrackModifier): void;
   trackPageView(payload?: UmamiPageViewPayload | UmamiTrackModifier): void {
-    if (!this.initialized) {
+    if (!this.initialized && !this.configPending) {
       return;
     }
 
@@ -317,7 +377,11 @@ export class UmamiService implements OnDestroy {
    * ```
    */
   trackEvent(eventName: string, eventData?: UmamiEventData): void {
-    if (!this.initialized) {
+    if (isDevMode()) {
+      validateEvent(eventName, eventData).forEach((warning) => console.warn(warning));
+    }
+
+    if (!this.initialized && !this.configPending) {
       return;
     }
 
@@ -351,7 +415,7 @@ export class UmamiService implements OnDestroy {
    * ```
    */
   identify(sessionIdOrData: string | UmamiIdentifyData, sessionData?: UmamiIdentifyData): void {
-    if (!this.initialized) {
+    if (!this.initialized && !this.configPending) {
       return;
     }
 
@@ -391,9 +455,11 @@ export class UmamiService implements OnDestroy {
   }
 
   private cleanup(): void {
+    this.stopped = true;
     this.scriptElement?.remove();
     this.scriptElement = null;
     this.initialized = false;
+    this.loadedState.set(false);
     this.eventQueue = [];
   }
 
